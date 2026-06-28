@@ -1,5 +1,8 @@
 # DAEG HYBRID
 
+© 2026 Pavlov Kirill Leonidovich. Proprietary. All rights reserved.
+Contact: itorusat@gmail.com
+
 **Adam + DAEG stability + interpretability — drop-in, no architecture changes needed.**
 
 DAEG HYBRID packages the DAEG cognitive-modulation machinery as a literal
