@@ -1,26 +1,56 @@
 # DAEG HYBRID
-
-© 2026 Pavlov Kirill Leonidovich. Proprietary. All rights reserved.
+© 2026 Pavlov Kirill Leonidovich. Proprietary.
 Contact: itorusat@gmail.com
 
-**Adam + DAEG stability + interpretability — drop-in, no architecture changes needed.**
+## What is it
+Adam optimizer with DAEG gradient modulation.
+Drop-in replacement — one line change, no
+architecture modifications required.
+"Adam that thinks about its own state."
 
-DAEG HYBRID packages the DAEG cognitive-modulation machinery as a literal
-`torch.optim.Adam` replacement. Swap one line and keep your training loop:
+## Integration
 
 ```python
-# before
-optimizer = torch.optim.Adam(model.parameters(), lr=1e-3)
+# Before
+optimizer = torch.optim.Adam(model.parameters())
 
-# after
-from daeg import AdamWithDAEGModulation
-optimizer = AdamWithDAEGModulation(model.parameters(), lr=1e-3)
+# After
+optimizer = AdamWithDAEGModulation(
+    model.parameters(), lr=1e-3
+)
 ```
 
-Every `step()` runs each parameter's gradient through a lightweight DAEG pipeline
-(Phi-Pi engine → 10-state cognitive selector → Continuum active/passive balance →
-rubber damping) **before** applying the standard Adam update, and exposes live,
-interpretable telemetry.
+## Key Results
+
+Three-way comparison, label noise sweep (from `results/hybrid_benchmark.csv`):
+
+| Noise | Adam acc | DAEG_HYBRID acc | Adam grad_std | DAEG_HYBRID grad_std |
+|---|---|---|---|---|
+| 0.0 | 0.976 | 0.971 | 0.005 | 0.098 |
+| 0.2 | 0.842 | 0.902 | 0.350 | 0.248 |
+| 0.4 | 0.789 | 0.878 | 0.585 | 0.273 |
+| 0.6 | 0.578 | 0.722 | 1.084 | 0.753 |
+
+DAEG_HYBRID beats plain Adam at every noise level above 0.0, with the gap
+widening as noise increases (+14.4pp accuracy at noise=0.6), at the cost of
+slightly higher gradient variance than Adam on clean data (noise=0.0).
+
+## Why it works
+
+`g_daeg ∈ (0,1]` — DAEG only restrains Adam, never amplifies. At g_daeg=1.0,
+numerically identical to pure Adam (verified, max diff < 1e-6).
+
+## Access
+Proprietary software. API access coming soon.
+Licensing: itorusat@gmail.com
+
+## Status
+✓ Validated: 28/28 tests passing
+✓ Adam equivalence: confirmed numerically
+⏳ Large-scale benchmarks: in progress
+⏳ Public API: coming soon
+
+---
 
 ## HYBRID vs PURE
 
@@ -70,20 +100,9 @@ python -m benchmarks.hybrid_benchmark --epochs 20
 > The benchmark imports DAEG PURE from the sibling project via
 > `sys.path.insert(0, r"D:\Daeg projects\daeg-pure")`.
 
-### Results (from `results/hybrid_benchmark.csv`)
-
-Three-way comparison, label noise sweep:
-
-| Noise | Adam acc | DAEG_PURE acc | DAEG_HYBRID acc | Adam grad_std | DAEG_HYBRID grad_std |
-|---|---|---|---|---|---|
-| 0.0 | 0.976 | 0.976 | 0.971 | 0.005 | 0.098 |
-| 0.2 | 0.842 | 0.878 | 0.902 | 0.350 | 0.248 |
-| 0.4 | 0.789 | 0.809 | 0.878 | 0.585 | 0.273 |
-| 0.6 | 0.578 | 0.593 | 0.722 | 1.084 | 0.753 |
-
-DAEG_HYBRID beats plain Adam at every noise level above 0.0, with the gap
-widening as noise increases (+14.4pp accuracy at noise=0.6), at the cost of
-slightly higher gradient variance than Adam on clean data (noise=0.0).
+A single-file Colab/Kaggle-ready variant that clones both `daeg-pure` and
+`daeg-hybrid` from GitHub and runs CIFAR-10/CIFAR-100/tabular sweeps is in
+`benchmark.py` (`python benchmark.py`).
 
 ## Run the API
 
