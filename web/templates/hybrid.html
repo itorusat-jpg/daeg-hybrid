@@ -1,0 +1,76 @@
+{% extends "base.html" %}
+{% block title %}Hybrid Live — DAEG HYBRID{% endblock %}
+{% block content %}
+  <h1>Hybrid Live Telemetry</h1>
+  <p class="lead">
+    Polls the DAEG HYBRID API at <code>{{ api_url }}</code> every two seconds
+    (<code>/hybrid/telemetry</code>) and renders the live optimizer state.
+  </p>
+
+  <div class="metric-grid">
+    <div class="metric-card">
+      <div class="value" id="m-state">—</div>
+      <div class="label">cognitive state</div>
+    </div>
+    <div class="metric-card">
+      <div class="value" id="m-alpha">—</div>
+      <div class="label">alpha (active)</div>
+    </div>
+    <div class="metric-card">
+      <div class="value" id="m-beta">—</div>
+      <div class="label">beta (passive)</div>
+    </div>
+    <div class="metric-card">
+      <div class="value" id="m-gradstd">—</div>
+      <div class="label">grad_std</div>
+    </div>
+    <div class="metric-card">
+      <div class="value" id="m-conf">—</div>
+      <div class="label">confidence</div>
+    </div>
+  </div>
+
+  <h2>alpha / beta balance</h2>
+  <div style="background:#222;border-radius:6px;overflow:hidden;height:28px;display:flex">
+    <div id="bar-alpha" style="background:#5af;height:100%;width:50%"></div>
+    <div id="bar-beta" style="background:#fa5;height:100%;width:50%"></div>
+  </div>
+
+  <h2>Recent telemetry</h2>
+  <pre id="tele-output">Connecting…</pre>
+
+  <button id="train-btn">Run 10 training steps</button>
+
+  <script>
+    const apiUrl = {{ api_url|tojson }};
+
+    async function poll() {
+      const out = document.getElementById("tele-output");
+      try {
+        const resp = await fetch(apiUrl + "/hybrid/telemetry");
+        const data = await resp.json();
+        if (data.length) {
+          const last = data[data.length - 1];
+          document.getElementById("m-state").textContent = last.current_state;
+          document.getElementById("m-alpha").textContent = last.alpha.toFixed(3);
+          document.getElementById("m-beta").textContent = last.beta.toFixed(3);
+          document.getElementById("m-gradstd").textContent = last.grad_std.toFixed(4);
+          document.getElementById("m-conf").textContent = last.confidence.toFixed(3);
+          document.getElementById("bar-alpha").style.width = (last.alpha * 100) + "%";
+          document.getElementById("bar-beta").style.width = (last.beta * 100) + "%";
+          out.textContent = JSON.stringify(data.slice(-8), null, 2);
+        }
+      } catch (err) {
+        out.textContent = "Could not reach API: " + err;
+      }
+    }
+
+    document.getElementById("train-btn").addEventListener("click", async () => {
+      await fetch(apiUrl + "/hybrid/train?steps=10", {method: "POST"});
+      poll();
+    });
+
+    poll();
+    setInterval(poll, 2000);
+  </script>
+{% endblock %}
