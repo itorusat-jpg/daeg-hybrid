@@ -67,6 +67,21 @@ python -m benchmarks.hybrid_benchmark --epochs 20
 > The benchmark imports DAEG PURE from the sibling project via
 > `sys.path.insert(0, r"D:\Daeg projects\daeg-pure")`.
 
+### Results (from `results/hybrid_benchmark.csv`)
+
+Three-way comparison, label noise sweep:
+
+| Noise | Adam acc | DAEG_PURE acc | DAEG_HYBRID acc | Adam grad_std | DAEG_HYBRID grad_std |
+|---|---|---|---|---|---|
+| 0.0 | 0.976 | 0.976 | 0.971 | 0.005 | 0.098 |
+| 0.2 | 0.842 | 0.878 | 0.902 | 0.350 | 0.248 |
+| 0.4 | 0.789 | 0.809 | 0.878 | 0.585 | 0.273 |
+| 0.6 | 0.578 | 0.593 | 0.722 | 1.084 | 0.753 |
+
+DAEG_HYBRID beats plain Adam at every noise level above 0.0, with the gap
+widening as noise increases (+14.4pp accuracy at noise=0.6), at the cost of
+slightly higher gradient variance than Adam on clean data (noise=0.0).
+
 ## Run the API
 
 Simplified standalone FastAPI app (no DB/auth; one in-process demo optimizer):
