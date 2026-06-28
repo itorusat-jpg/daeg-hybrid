@@ -14,3 +14,5 @@ dist/
 .ruff_cache/
 .mypy_cache/
 docker/.env
+.env
+.DS_Store

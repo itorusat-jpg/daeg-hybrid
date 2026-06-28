@@ -1,5 +1,6 @@
 # DAEG HYBRID
-© 2026 Pavlov Kirill Leonidovich. Proprietary.
+© 2026 Pavlov Kirill Leonidovich.
+Proprietary. All rights reserved.
 Contact: itorusat@gmail.com
 
 ## What is it
@@ -7,18 +8,6 @@ Adam optimizer with DAEG gradient modulation.
 Drop-in replacement — one line change, no
 architecture modifications required.
 "Adam that thinks about its own state."
-
-## Integration
-
-```python
-# Before
-optimizer = torch.optim.Adam(model.parameters())
-
-# After
-optimizer = AdamWithDAEGModulation(
-    model.parameters(), lr=1e-3
-)
-```
 
 ## Key Results
 
@@ -35,22 +24,41 @@ DAEG_HYBRID beats plain Adam at every noise level above 0.0, with the gap
 widening as noise increases (+14.4pp accuracy at noise=0.6), at the cost of
 slightly higher gradient variance than Adam on clean data (noise=0.0).
 
-## Why it works
-
 `g_daeg ∈ (0,1]` — DAEG only restrains Adam, never amplifies. At g_daeg=1.0,
 numerically identical to pure Adam (verified, max diff < 1e-6).
 
 ## Access
-Proprietary software. API access coming soon.
-Licensing: itorusat@gmail.com
+This software is proprietary.
+Access is provided via API and licensing agreements.
+For access and pricing: itorusat@gmail.com
 
 ## Status
+Current status: Private beta / Benchmarking phase
+Public API: Coming soon
+PyPI package: Coming soon
+
 ✓ Validated: 28/28 tests passing
 ✓ Adam equivalence: confirmed numerically
 ⏳ Large-scale benchmarks: in progress
-⏳ Public API: coming soon
+
+## License
+Copyright (c) 2026 Pavlov Kirill Leonidovich
+All rights reserved. Proprietary software.
+See LICENSE file for details.
 
 ---
+
+## Integration
+
+```python
+# Before
+optimizer = torch.optim.Adam(model.parameters())
+
+# After
+optimizer = AdamWithDAEGModulation(
+    model.parameters(), lr=1e-3
+)
+```
 
 ## HYBRID vs PURE
 
@@ -104,26 +112,13 @@ A single-file Colab/Kaggle-ready variant that clones both `daeg-pure` and
 `daeg-hybrid` from GitHub and runs CIFAR-10/CIFAR-100/tabular sweeps is in
 `benchmark.py` (`python benchmark.py`).
 
-## Run the API
+## Run the API / Observatory
 
-Simplified standalone FastAPI app (no DB/auth; one in-process demo optimizer):
+The REST API (`api/main.py`) and the Observatory dashboard (`web/observatory.py`)
+can be self-hosted (see `Install` above).
 
-```bash
-uvicorn api.main:app --port 8000
-```
-
-- `GET /hybrid/status` — current alpha/beta/state/confidence/grad_std snapshot
-- `GET /hybrid/telemetry` — the `TelemetryCallback` log as a JSON list
-- `POST /hybrid/train?steps=N` — advance the demo optimizer
-
-## Run the Observatory
-
-```bash
-uvicorn web.observatory:app --port 8080
-```
-
-Open <http://localhost:8080/hybrid> for the live dashboard (alpha/beta balance bar,
-cognitive state, grad_std), which polls the API's `/hybrid/telemetry`.
+API endpoint will be available upon release.
+Contact itorusat@gmail.com for early access.
 
 ## Tests
 

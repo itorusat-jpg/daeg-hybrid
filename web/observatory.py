@@ -20,7 +20,8 @@ app = FastAPI(title="DAEG HYBRID Observatory", docs_url=None)
 app.mount("/static", StaticFiles(directory=BASE / "static"), name="static")
 templates = Jinja2Templates(directory=BASE / "templates")
 
-API_URL = os.getenv("API_URL", "http://localhost:8000")
+# Set your deployment URL here
+API_URL = os.getenv("API_URL", "https://your-deployment-url")
 
 
 @app.get("/", response_class=HTMLResponse)
