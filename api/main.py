@@ -7,8 +7,13 @@ demo `AdamWithDAEGModulation` instance running a tiny background-trainable model
 so the Observatory has live telemetry to show. Endpoints:
 
   GET /health            — liveness
-  GET /hybrid/status     — current alpha/beta/state/confidence/grad_std snapshot
-  GET /hybrid/telemetry  — the TelemetryCallback log as a JSON list
+  GET /hybrid/status     — PUBLIC snapshot: alpha/beta/confidence/g_daeg only.
+                           Cognitive state (current_state) is intentionally
+                           NOT exposed here -- see VISIBILITY CONTRACT in
+                           daeg/hybrid.py. State detail lives in /hybrid/telemetry.
+  GET /hybrid/telemetry  — the TelemetryCallback log as a JSON list (includes
+                           current_state -- this is the sanctioned full-detail
+                           / debug-trust-level endpoint)
   POST /hybrid/train     — run N optimizer steps on the demo model (advances telemetry)
 
 Run:  uvicorn api.main:app --port 8000
@@ -66,7 +71,17 @@ def health():
 
 @app.get("/hybrid/status")
 def hybrid_status():
-    return demo.opt.telemetry_snapshot()
+    """Public, lean snapshot. Intentionally omits `current_state` -- the raw
+    cognitive state name is a telemetry/debug-trust-level detail, not part of
+    the public surface. See /hybrid/telemetry for full detail."""
+    snap = demo.opt.telemetry_snapshot()
+    return {
+        "step": snap["step"],
+        "alpha": snap["alpha"],
+        "beta": snap["beta"],
+        "confidence": snap["confidence"],
+        "g_daeg": snap["g_daeg"],
+    }
 
 
 @app.get("/hybrid/telemetry")

@@ -11,6 +11,7 @@ import torch.nn.functional as F
 from daeg import (
     AdamWithDAEGModulation,
     HybridLRScheduler,
+    STATE_DAMPING,
     STATE_LR_MULTIPLIER,
     TelemetryCallback,
     drop_in_replace,
@@ -256,6 +257,84 @@ def _train_with_cb(opt, model, cb, steps=10):
         F.cross_entropy(model(x), y).backward()
         opt.step()
         cb.on_step(opt)
+
+
+# ── g_daeg contract ────────────────────────────────────────────────────────────
+
+def test_g_daeg_one_equals_pure_adam():
+    """With g_daeg forced to 1.0, AdamWithDAEGModulation's updates must be
+    numerically identical to plain torch.optim.Adam given identical gradients."""
+    torch.manual_seed(42)
+    m_ref = _toy_model()
+    torch.manual_seed(42)
+    m_hyb = _toy_model()
+
+    adam = torch.optim.Adam(m_ref.parameters(), lr=1e-2, betas=(0.9, 0.999),
+                             eps=1e-8, weight_decay=1e-3)
+    hyb = AdamWithDAEGModulation(m_hyb.parameters(), lr=1e-2, betas=(0.9, 0.999),
+                                  eps=1e-8, weight_decay=1e-3)
+    hyb._force_g_daeg = 1.0  # bypass the DAEG pipeline deterministically
+
+    x, y = _toy_batch()
+    for _ in range(10):
+        adam.zero_grad()
+        F.cross_entropy(m_ref(x), y).backward()
+        adam.step()
+
+        hyb.zero_grad()
+        F.cross_entropy(m_hyb(x), y).backward()
+        hyb.step()
+
+    for p_ref, p_hyb in zip(m_ref.parameters(), m_hyb.parameters()):
+        assert torch.allclose(p_ref, p_hyb, atol=1e-6), "g_daeg=1.0 must equal pure Adam"
+    assert hyb.g_daeg == 1.0
+
+
+def test_g_daeg_range_is_bounded():
+    """g_daeg must always stay strictly in (0, 1] across many random gradient
+    histories/states -- DAEG can only restrain Adam, never amplify it."""
+    for seed in range(8):
+        torch.manual_seed(seed)
+        m = _toy_model()
+        opt = AdamWithDAEGModulation(m.parameters(), lr=1e-2)
+        x = torch.randn(16, 4) * (1 + seed)
+        yb = torch.randint(0, 2, (16,))
+        for _ in range(15):
+            opt.zero_grad()
+            F.cross_entropy(m(x), yb).backward()
+            opt.step()
+            assert 0.0 < opt.g_daeg <= 1.0, f"g_daeg out of (0,1] range: {opt.g_daeg}"
+
+
+def test_g_daeg_present_in_telemetry_snapshot():
+    m = _toy_model()
+    opt = AdamWithDAEGModulation(m.parameters(), lr=1e-2)
+    _train(opt, m, steps=5)
+    snap = opt.telemetry_snapshot()
+    assert "g_daeg" in snap
+    assert 0.0 < snap["g_daeg"] <= 1.0
+
+
+def test_state_damping_table_is_pure_damping():
+    """Every STATE_DAMPING entry must be in (0, 1] and BALANCE must be exactly 1.0."""
+    for state, val in STATE_DAMPING.items():
+        assert 0.0 < val <= 1.0, f"{state} damping {val} out of (0,1]"
+    assert STATE_DAMPING["BALANCE"] == 1.0
+
+
+def test_step_does_not_expose_state_by_default(capsys):
+    """step() must not print or return cognitive-state info by default."""
+    m = _toy_model()
+    opt = AdamWithDAEGModulation(m.parameters(), lr=1e-2, debug=False)
+    x, y = _toy_batch()
+    opt.zero_grad()
+    loss = F.cross_entropy(m(x), y)
+    loss.backward()
+    result = opt.step()
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    # step() returns only the loss (or None), never a state dict/string
+    assert result is None or isinstance(result, torch.Tensor)
 
 
 # ── Benchmark integration smoke test ──────────────────────────────────────────

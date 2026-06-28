@@ -26,7 +26,7 @@ class TelemetryCallback:
         cb.to_csv("telemetry.csv")
     """
 
-    FIELDS = ("step", "alpha", "beta", "current_state", "grad_std", "confidence")
+    FIELDS = ("step", "alpha", "beta", "current_state", "grad_std", "confidence", "g_daeg")
 
     def __init__(self, csv_path: str | None = None, jsonl_path: str | None = None):
         self.records: list[dict] = []
@@ -44,6 +44,7 @@ class TelemetryCallback:
             "current_state": getattr(optimizer, "current_state", "BALANCE"),
             "grad_std": float(getattr(optimizer, "grad_std", 0.0)),
             "confidence": float(getattr(optimizer, "confidence", 0.0)),
+            "g_daeg": float(getattr(optimizer, "g_daeg", 1.0)),
         }
         self.records.append(record)
 

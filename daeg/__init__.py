@@ -5,6 +5,7 @@ from daeg.continuum import Continuum
 from daeg.hybrid import (
     AdamWithDAEGModulation,
     HybridLRScheduler,
+    STATE_DAMPING,
     STATE_LR_MULTIPLIER,
     drop_in_replace,
 )
@@ -21,6 +22,7 @@ __all__ = [
     "Continuum",
     "AdamWithDAEGModulation",
     "HybridLRScheduler",
+    "STATE_DAMPING",
     "STATE_LR_MULTIPLIER",
     "drop_in_replace",
     "TelemetryCallback",

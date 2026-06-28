@@ -1,13 +1,37 @@
 """
 daeg/hybrid.py — DAEG HYBRID
 
-`AdamWithDAEGModulation`: a drop-in `torch.optim.Adam` replacement that runs each
-parameter's gradient through a lightweight DAEG modulation pipeline (Phi-Pi engine +
-10-state cognitive selection + Continuum active/passive balance + rubber damping)
-*before* applying the standard Adam update.
+`AdamWithDAEGModulation`: a drop-in `torch.optim.Adam` replacement implementing
+the EXACT update rule:
 
-The goal is "Adam + DAEG stability + interpretability" with no architecture changes:
-you swap `torch.optim.Adam(...)` for `AdamWithDAEGModulation(...)` and keep your loop.
+    W = W - lr * g_daeg * m / (sqrt(v) + eps)
+
+where ``m``/``v`` are the standard Adam bias-corrected first/second moment
+estimates (unchanged Adam math), and ``g_daeg`` is a single scalar (per
+optimizer.step(), shared across all parameters) damping multiplier computed
+from the DAEG pipeline (Phi-Pi engine + 10-state cognitive selection +
+Continuum active/passive balance + rubber damping).
+
+g_daeg CONTRACT (must hold exactly):
+    - range: strictly (0, 1] — g_daeg is a pure damping factor.
+    - DAEG can only RESTRAIN Adam, never amplify it. No values > 1.0 ever.
+    - g_daeg == 1.0  =>  pure, unmodified Adam (neutral / BALANCE-like state).
+    - g_daeg -> 0    =>  maximum restraint (FOOL state / high uncertainty).
+
+The goal is "Adam + DAEG stability + interpretability" with no architecture
+changes: you swap `torch.optim.Adam(...)` for `AdamWithDAEGModulation(...)`
+and keep your loop.
+
+VISIBILITY CONTRACT:
+    The 10-state cognitive machinery runs INSIDE the optimizer every step but
+    is invisible to the caller by default — `step()` takes no state-related
+    arguments and does not print/return state info. State/alpha/beta/confidence
+    are exposed ONLY via:
+        (a) the optional `TelemetryCallback` (the sanctioned read path), or
+        (b) `debug=True` at construction time, which logs state info at
+            DEBUG level via the standard `logging` module.
+    The live attributes below still exist on the instance (so TelemetryCallback
+    can read them) but are not surfaced through the step() return value.
 
 Live telemetry attributes (refreshed after every ``step()``):
     alpha          — Continuum active depth   (float, [0, 1])
@@ -15,13 +39,14 @@ Live telemetry attributes (refreshed after every ``step()``):
     current_state  — current DAEG cognitive state (str, one of the 10 states)
     grad_std       — std of per-parameter gradient norms this step (float)
     confidence     — scalar confidence proxy derived from gradient stability (float, [0, 1])
-    state_multiplier — multiplier the current state applied to the update (float)
+    g_daeg         — the damping scalar actually applied this step (float, (0, 1])
 
 These names are reused verbatim by `HybridLRScheduler` and `TelemetryCallback`.
 """
 
 from __future__ import annotations
 
+import logging
 import math
 
 import numpy as np
@@ -33,16 +58,40 @@ from daeg.continuum import Continuum
 from daeg.oscillators import PhiOscillator
 from daeg.states import DAEGState
 
+logger = logging.getLogger(__name__)
+
+# ── Per-state damping table for g_daeg ──────────────────────────────────────
+# IMPORTANT: every value is in (0, 1] — DAEG only restrains Adam, never
+# amplifies it. This intentionally differs from DAEGState.get_state_multiplier()
+# (PURE's table, which has multipliers > 1.0 for PRIDE/CURIOUS/SURPRISE) because
+# in HYBRID the *only* lever exposed to the Adam update is a damping factor.
+# BALANCE == 1.0 exactly (neutral state == unmodified Adam). FOOL is the floor.
+STATE_DAMPING = {
+    "INIT": 0.85,
+    "LEARN": 0.95,
+    "CONF": 0.97,
+    "PRIDE": 0.90,     # confident overreach restrained, not amplified
+    "OVER": 0.60,
+    "UNCERT": 0.75,
+    "FOOL": 0.15,      # maximum restraint
+    "CURIOUS": 0.92,
+    "SURPRISE": 0.55,
+    "BALANCE": 1.0,    # neutral: g_daeg == 1.0 => pure Adam
+}
+
 
 class AdamWithDAEGModulation(Optimizer):
-    """Adam, but each gradient is DAEG-modulated before the Adam update.
+    """Adam, with a single scalar DAEG damping factor ``g_daeg`` inserted into
+    the final update step:
+
+        W = W - lr * g_daeg * m / (sqrt(v) + eps)
 
     API-compatible with ``torch.optim.Adam``:
         AdamWithDAEGModulation(params, lr=1e-3, betas=(0.9, 0.999),
-                               eps=1e-8, weight_decay=0, amsgrad=False)
+                               eps=1e-8, weight_decay=0, amsgrad=False, debug=False)
 
-    See the module docstring for the live telemetry attributes exposed after
-    each ``step()``.
+    See the module docstring for the ``g_daeg`` contract and the live
+    telemetry attributes exposed after each ``step()``.
     """
 
     def __init__(
@@ -53,6 +102,7 @@ class AdamWithDAEGModulation(Optimizer):
         eps=1e-8,
         weight_decay=0,
         amsgrad=False,
+        debug=False,
     ):
         if lr < 0.0:
             raise ValueError(f"Invalid learning rate: {lr}")
@@ -69,6 +119,8 @@ class AdamWithDAEGModulation(Optimizer):
             lr=lr, betas=betas, eps=eps, weight_decay=weight_decay, amsgrad=amsgrad
         )
         super().__init__(params, defaults)
+
+        self.debug = debug
 
         # ── DAEG subsystems (lightweight; no Fisher / meta-tuner / DB) ──────────
         self.phi = PHI
@@ -88,13 +140,19 @@ class AdamWithDAEGModulation(Optimizer):
         self._step_count = 0
         self.prev_grad_norm = None
 
-        # ── Live telemetry attributes ──────────────────────────────────────────
+        # Test/debug-only override: when set, step() uses this value for
+        # g_daeg instead of computing it, so the g_daeg==1.0 == pure-Adam
+        # equivalence can be tested deterministically (bypasses the DAEG
+        # pipeline's natural drift away from 1.0). None => normal behaviour.
+        self._force_g_daeg: float | None = None
+
+        # ── Live telemetry attributes (read via TelemetryCallback / debug=True) ─
         self.alpha = self.continuum.alpha
         self.beta = self.continuum.beta
         self.current_state = self.state_manager.current_state
         self.grad_std = 0.0
         self.confidence = 1.0
-        self.state_multiplier = 1.0
+        self.g_daeg = 1.0  # neutral until the first step() runs
 
     # ── Phi-Pi engine: real-valued magnitude transform of a gradient tensor ────
     def _phi_pi(self, grad: torch.Tensor, t: float) -> torch.Tensor:
@@ -117,6 +175,33 @@ class AdamWithDAEGModulation(Optimizer):
         h_rel = self.h_rubber / (self.h_rubber + self._h_ema + 1e-9)
         lam = self.lam_r_base * (1.0 + self.phi * h_rel)
         return 1.0 / (1.0 + lam * self.h_rubber)
+
+    def _compute_g_daeg(self, total_norm: float) -> float:
+        """Compute the single scalar damping factor g_daeg for this step.
+
+        g_daeg combines (a) the per-state damping table, (b) the rubber
+        damping factor, and (c) ``self.continuum.alpha`` (the Continuum's
+        active depth) -- used HERE, explicitly, as a direct multiplicative
+        term, not hidden behind another layer of indirection.
+
+        The combination is then squashed/clipped into strictly (0, 1] so
+        DAEG can only ever restrain Adam's update, never amplify it.
+        """
+        state_damp = STATE_DAMPING.get(self.current_state, 1.0)
+        gamma_r = self._auto_rubber(total_norm)
+
+        # self.continuum.alpha (active depth, in [0, 1]) is used directly as a
+        # damping factor: low active depth (system mostly passive/accumulating)
+        # restrains the update further; alpha == 1 leaves this term at 1.0.
+        continuum_term = self.continuum.alpha
+
+        raw = state_damp * gamma_r * continuum_term
+
+        # Hard contract: g_daeg in strictly (0, 1]. Clip the ceiling (DAEG never
+        # amplifies) and floor it just above 0 (never fully zero / never negative).
+        g_daeg = float(min(raw, 1.0))
+        g_daeg = max(g_daeg, 1e-6)
+        return g_daeg
 
     @torch.no_grad()
     def step(self, closure=None):
@@ -142,25 +227,36 @@ class AdamWithDAEGModulation(Optimizer):
         confidence = float(1.0 / (1.0 + rel_std))
         self.confidence = confidence
 
-        # ── 2. Cognitive state selection (oscillator + resonance) ──────────────
+        # ── 2. Cognitive state selection (oscillator + resonance) ───────────────
+        # Runs every step but is NOT returned/printed -- invisible by default.
+        # Read it via TelemetryCallback, or pass debug=True for DEBUG-level logs.
         rhythm = (self._step_count % 100) / 100.0  # cyclic progress proxy
         dom_freq, resonance = self.oscillator.get_current_state(rhythm, total_norm)
         self.state_manager.update_state_by_frequency(dom_freq, resonance)
         self.current_state = self.state_manager.current_state
-        self.state_multiplier = self.state_manager.get_state_multiplier()
 
-        # ── 3. Continuum active/passive balance ────────────────────────────────
+        # ── 3. Continuum active/passive balance ─────────────────────────────────
         self.alpha, self.beta = self.continuum.update(A=total_norm, I=confidence)
 
-        # ── 4. Rubber damping factor ───────────────────────────────────────────
-        gamma_r = self._auto_rubber(total_norm)
+        # ── 4. g_daeg: single scalar damping multiplier for this step ───────────
+        # self.continuum.alpha is used directly inside _compute_g_daeg -- see there.
+        if self._force_g_daeg is not None:
+            self.g_daeg = float(self._force_g_daeg)
+        else:
+            self.g_daeg = self._compute_g_daeg(total_norm)
         self.prev_grad_norm = total_norm
 
-        # Per-step DAEG scaling applied to gradients before Adam.
-        # Bounded so the update remains stable and Adam-like.
-        daeg_scale = self.state_multiplier * gamma_r * (0.5 + self.alpha)
+        if self.debug:
+            logger.debug(
+                "DAEG step=%d state=%s alpha=%.4f beta=%.4f confidence=%.4f "
+                "g_daeg=%.6f",
+                self._step_count, self.current_state, self.alpha, self.beta,
+                self.confidence, self.g_daeg,
+            )
 
-        # ── 5. Modulate each gradient + standard Adam update ───────────────────
+        # ── 5. Standard Adam moments, then apply the exact update rule:
+        #        W = W - lr * g_daeg * m / (sqrt(v) + eps)
+        #      g_daeg is the SAME scalar for every parameter this step.
         for group in self.param_groups:
             beta1, beta2 = group["betas"]
             lr = group["lr"]
@@ -174,13 +270,6 @@ class AdamWithDAEGModulation(Optimizer):
                 grad = p.grad
                 if grad.is_sparse:
                     raise RuntimeError("AdamWithDAEGModulation does not support sparse gradients")
-
-                # DAEG modulation: blend the Phi-Pi magnitude direction-preservingly.
-                # We keep the gradient sign/direction and scale its magnitude by the
-                # DAEG factor, clipped to [-phi, phi] envelope per element.
-                mod = grad * daeg_scale
-                mod = torch.clamp(mod, -self.phi * (grad.abs() + 1e-12), self.phi * (grad.abs() + 1e-12))
-                grad = mod
 
                 if weight_decay != 0:
                     grad = grad.add(p, alpha=weight_decay)
@@ -197,6 +286,7 @@ class AdamWithDAEGModulation(Optimizer):
                 state["step"] += 1
                 t = state["step"]
 
+                # Standard Adam moment updates (m, v) -- unchanged.
                 exp_avg.mul_(beta1).add_(grad, alpha=1 - beta1)
                 exp_avg_sq.mul_(beta2).addcmul_(grad, grad, value=1 - beta2)
 
@@ -210,13 +300,21 @@ class AdamWithDAEGModulation(Optimizer):
                 else:
                     denom = (exp_avg_sq.sqrt() / math.sqrt(bias_correction2)).add_(eps)
 
+                # W = W - lr * g_daeg * m / (sqrt(v) + eps)
+                # (m here is the bias-corrected exp_avg via step_size; g_daeg is
+                # the single scalar computed once above for this whole step.)
                 step_size = lr / bias_correction1
-                p.addcdiv_(exp_avg, denom, value=-step_size)
+                p.addcdiv_(exp_avg, denom, value=-step_size * self.g_daeg)
 
         return loss
 
     def telemetry_snapshot(self) -> dict:
-        """Return a JSON-serialisable snapshot of the current telemetry attrs."""
+        """Return a JSON-serialisable snapshot of the current telemetry attrs.
+
+        This is the sanctioned way to read DAEG internal state from outside
+        the optimizer (alongside TelemetryCallback) -- step() itself never
+        returns this information.
+        """
         return {
             "step": self._step_count,
             "alpha": float(self.alpha),
@@ -224,11 +322,11 @@ class AdamWithDAEGModulation(Optimizer):
             "current_state": self.current_state,
             "grad_std": float(self.grad_std),
             "confidence": float(self.confidence),
-            "state_multiplier": float(self.state_multiplier),
+            "g_daeg": float(self.g_daeg),
         }
 
 
-def drop_in_replace(optimizer: torch.optim.Adam) -> AdamWithDAEGModulation:
+def drop_in_replace(optimizer: torch.optim.Adam, debug: bool = False) -> AdamWithDAEGModulation:
     """Build an ``AdamWithDAEGModulation`` from an existing ``torch.optim.Adam``.
 
     Copies the param groups and every Adam hyperparameter
@@ -244,6 +342,7 @@ def drop_in_replace(optimizer: torch.optim.Adam) -> AdamWithDAEGModulation:
         eps=first["eps"],
         weight_decay=first["weight_decay"],
         amsgrad=first.get("amsgrad", False),
+        debug=debug,
     )
     # Preserve any per-group hyperparameter overrides.
     for new_g, old_g in zip(new_opt.param_groups, groups):
