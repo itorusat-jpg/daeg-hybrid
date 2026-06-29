@@ -1,0 +1,24 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "daeg-hybrid"
+version = "1.0.0"
+requires-python = ">=3.11"
+license = {text = "Proprietary — Copyright 2026 Pavlov Kirill Leonidovich"}
+authors = [{name = "Pavlov Kirill Leonidovich", email = "itorusat@gmail.com"}]
+keywords = ["optimizer", "deep-learning", "pytorch", "phi", "daeg"]
+classifiers = [
+    "Programming Language :: Python :: 3",
+    "License :: Other/Proprietary License",
+    "Topic :: Scientific/Engineering :: Artificial Intelligence",
+]
+dependencies = ["numpy>=1.26", "torch>=2.0"]
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["daeg*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
