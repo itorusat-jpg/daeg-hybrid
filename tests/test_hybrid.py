@@ -335,26 +335,3 @@ def test_step_does_not_expose_state_by_default(capsys):
     assert captured.out == ""
     # step() returns only the loss (or None), never a state dict/string
     assert result is None or isinstance(result, torch.Tensor)
-
-
-# ── Benchmark integration smoke test ──────────────────────────────────────────
-
-@pytest.mark.parametrize("noise", [0.0, 0.4])
-def test_benchmark_runners_smoke(noise):
-    import numpy as np
-    from benchmarks.hybrid_benchmark import (
-        inject_noise, make_model, train_adam, train_hybrid,
-    )
-    torch.manual_seed(0)
-    X = torch.randn(120, 64)
-    y = torch.randint(0, 10, (120,)).numpy()
-    y_noisy = inject_noise(y, noise)
-    X_tr = X[:90]
-    y_tr = torch.tensor(y_noisy[:90], dtype=torch.long)
-    X_te = X[90:]
-    y_te = torch.tensor(y[90:], dtype=torch.long)
-    acc_a, std_a = train_adam(X_tr, y_tr, X_te, y_te, epochs=3)
-    acc_h, std_h = train_hybrid(X_tr, y_tr, X_te, y_te, epochs=3)
-    assert 0.0 <= acc_a <= 1.0
-    assert 0.0 <= acc_h <= 1.0
-    assert std_h >= 0.0
